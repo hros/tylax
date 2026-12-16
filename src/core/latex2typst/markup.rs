@@ -23,7 +23,8 @@ use super::context::{
     SIZED_DOUBLE_BAR_SENTINEL,
 };
 use super::utils::{
-    next_emitted_chars_after, protect_top_level_comma, sanitize_label, to_roman_numeral,
+    embedded_call_needs_terminator, next_emitted_chars_after, protect_top_level_comma,
+    reference_target_extends, sanitize_label, to_roman_numeral,
 };
 use super::{ConversionWarning, WarningKind};
 use crate::features::images::ImageAttributes;
@@ -1042,6 +1043,7 @@ pub fn convert_command(conv: &mut LatexConverter, elem: SyntaxElement, output: &
                     target: clean_label,
                     ref_type,
                 };
+                let after = next_emitted_chars_after(cmd.syntax(), 64);
                 // Typst's `@ref` re-inserts a capitalized supplement ("Section 1"),
                 // so drop a matching word the author already wrote (issue #43).
                 match ref_type {
@@ -1055,20 +1057,28 @@ pub fn convert_command(conv: &mut LatexConverter, elem: SyntaxElement, output: &
                         output.push(')');
                     }
                     // A page reference renders as a bare number either way.
-                    ReferenceType::Page => output.push_str(&reference_to_typst(&reference)),
+                    ReferenceType::Page => {
+                        let converted = reference_to_typst(&reference);
+                        emit_reference_with_boundary(&reference, &converted, &after, output);
+                    }
                     _ => match classify_trailing_ref_supplement(output) {
                         Some((RefSupplement::FullWord, prefix_len)) => {
                             output.truncate(prefix_len);
                             conv.prose_url.on_output_truncated(output, output.len());
-                            output.push_str(&reference_to_typst(&reference));
+                            let converted = reference_to_typst(&reference);
+                            emit_reference_with_boundary(&reference, &converted, &after, output);
                         }
                         // Keep an author's abbreviation ("Eq.", "Sec.", "Fig.")
                         // and suppress Typst's full supplement, so the rendered
                         // text stays "Eq. 1" instead of "Eq. Equation 1".
                         Some((RefSupplement::Abbreviated, _)) => {
-                            output.push_str(&reference_to_typst_without_supplement(&reference));
+                            let converted = reference_to_typst_without_supplement(&reference);
+                            emit_reference_with_boundary(&reference, &converted, &after, output);
                         }
-                        None => output.push_str(&reference_to_typst(&reference)),
+                        None => {
+                            let converted = reference_to_typst(&reference);
+                            emit_reference_with_boundary(&reference, &converted, &after, output);
+                        }
                     },
                 }
             } else {
@@ -3745,6 +3755,34 @@ fn circled_operator(converted: &str) -> Option<&'static str> {
         "slash" | "/" => "slash.o",
         _ => return None,
     })
+}
+
+/// Emit a converted reference, terminating it when the following emitted markup
+/// would otherwise change its meaning (e.g. `\ref{fig:x}.A` -> `@fig-x.A` reads
+/// `<fig-x.A>`, `#ref(<Figure.Norm>).B` reads field `.B`, and a following
+/// group or command can otherwise continue the label target).
+fn emit_reference_with_boundary(
+    reference: &Reference,
+    converted: &str,
+    after: &str,
+    output: &mut String,
+) {
+    let needs_terminator = if converted.starts_with('@') {
+        let first = after.chars().next();
+        first == Some('[') || first == Some('*') || reference_target_extends(after)
+    } else {
+        embedded_call_needs_terminator(after)
+    };
+    if needs_terminator {
+        if converted.starts_with('@') {
+            let _ = write!(output, "#ref({});", typst_label(&reference.target));
+        } else {
+            output.push_str(converted);
+            output.push(';');
+        }
+    } else {
+        output.push_str(converted);
+    }
 }
 
 /// Inner content of the next `ItemCurly` sibling, skipping whitespace.

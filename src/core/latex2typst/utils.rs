@@ -661,6 +661,27 @@ pub fn is_typst_markup_word(ch: char) -> bool {
         )
 }
 
+/// Characters Typst accepts inside a label literal / `@ref` target.
+fn is_typst_label_char(ch: char) -> bool {
+    typst_syntax::is_id_continue(ch) || matches!(ch, ':' | '.')
+}
+
+/// Whether the emitted text starting with `next` extends a shorthand `@label`
+/// reference target. Typst consumes the longest label-literal run and strips a
+/// trailing `.` / `:` run, so dots or colons alone are harmless, while a word
+/// character, underscore, hyphen, or a dot/colon run followed by one is not.
+pub fn reference_target_extends(next: &str) -> bool {
+    for ch in next.chars() {
+        if !is_typst_label_char(ch) {
+            return false;
+        }
+        if !matches!(ch, '.' | ':') {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether the emitted text starting with `next` would continue a Typst
 /// embedded call expression (`#ref(...)`, `#strong[...]`, ...): field access,
 /// call, or another content argument.
